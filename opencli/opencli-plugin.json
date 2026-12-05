@@ -1,0 +1,6 @@
+{
+  "name": "aistudio-draw",
+  "version": "0.1.0",
+  "description": "Generate or edit images with Nano Banana Pro in Google AI Studio (signed-in Chrome, no API key)",
+  "opencli": ">=2.0.3"
+}
