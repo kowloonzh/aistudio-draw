@@ -97,7 +97,7 @@ export const drawCommand = cli({
         { name: 'prompt', positional: true, required: true, help: 'Image prompt' },
         { name: 'out', required: true, help: 'Output file path (absolute)' },
         { name: 'rt', default: 'Auto', help: `Aspect ratio: ${RATIOS.join(', ')}` },
-        { name: 'res', default: '1K', help: 'Resolution: 1K, 2K, 4K (Nano Banana 3 also: Auto, 8K)' },
+        { name: 'res', default: '2K', help: 'Resolution: 1K, 2K, 4K (Nano Banana 3 also: Auto, 8K)' },
         { name: 'thinking', default: '', help: 'Thinking level (Nano Banana 3 only): Minimal, Medium, High; empty keeps the page default' },
         { name: 'model', default: DEFAULT_MODEL, help: 'AI Studio model id: gemini-nano-banana-3 (default) or gemini-3-pro-image' },
         { name: 'ref', default: '', help: 'Comma-separated absolute paths of reference images' },
@@ -107,7 +107,7 @@ export const drawCommand = cli({
     func: async (page, kwargs) => {
         const out = path.resolve(String(kwargs.out));
         const ratio = String(kwargs.rt || 'Auto').trim();
-        const res = String(kwargs.res || '1K').trim().toUpperCase();
+        const res = String(kwargs.res || '2K').trim().toUpperCase();
         if (!RATIOS.includes(ratio)) throw new ArgumentError(`--rt must be one of ${RATIOS.join(', ')}`);
         if (!(res in RESOLUTIONS)) throw new ArgumentError('--res must be Auto, 1K, 2K, 4K or 8K');
         const thinking = String(kwargs.thinking || '').trim();

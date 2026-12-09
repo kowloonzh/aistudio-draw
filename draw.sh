@@ -5,7 +5,7 @@ set -euo pipefail
 
 usage() { echo "用法: draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K|8K|Auto] [-m 模型] [-t Minimal|Medium|High] [-i 参考图 ...]" >&2; exit 2; }
 
-prompt="" out="" aspect="" res="1K" model="" thinking="" images=()
+prompt="" out="" aspect="" res="2K" model="" thinking="" images=()
 while getopts "p:o:a:r:m:t:i:h" opt; do
   case $opt in
     p) prompt=$OPTARG ;;
