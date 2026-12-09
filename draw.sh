@@ -41,6 +41,8 @@ args=(aistudio-draw draw "$prompt" --out "$out.tmp" --res "$res" --timeout 300
 
 # 真实点击要求窗口可见，画图时 Chrome 会切到前台
 args+=(--window foreground --site-session ephemeral)
+# 画完关掉自己开的标签页，不在自动化窗口里留 about:blank 占位页
+export OPENCLI_CLOSE_OWNED_TAB=1
 
 log=$(mktemp)
 trap 'rm -f "$log" "$out.tmp"' EXIT
