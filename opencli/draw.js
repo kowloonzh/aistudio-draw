@@ -10,9 +10,10 @@ import { cli, Strategy } from '@jackwener/opencli/registry';
 import { saveBase64ToFile } from '@jackwener/opencli/utils';
 import { ArgumentError, CommandExecutionError, EmptyResultError, TimeoutError } from '@jackwener/opencli/errors';
 
-const MODEL = 'gemini-3-pro-image';
-const RATIOS = ['Auto', '1:1', '9:16', '16:9', '3:4', '4:3', '3:2', '2:3', '5:4', '4:5', '21:9'];
-const RESOLUTIONS = { '1K': 1000, '2K': 1900, '4K': 3800 };
+const DEFAULT_MODEL = 'gemini-nano-banana-3'; // Nano Banana 3；旧的 Nano Banana Pro 为 gemini-3-pro-image
+const RATIOS = ['Auto', '1:1', '9:16', '16:9', '3:4', '4:3', '3:2', '2:3', '5:4', '4:5', '21:9', '4:1', '1:4', '8:1', '1:8']; // 4:1 之后几种仅 Nano Banana 3 有
+const RESOLUTIONS = { 'AUTO': 0, '1K': 1000, '2K': 1900, '4K': 3800, '8K': 7600 }; // 8K、Auto 仅 Nano Banana 3 有；值为判定原图到手的最小长边
+const THINKING = ['Minimal', 'Medium', 'High']; // 仅 Nano Banana 3 有
 const RUN_BUTTON = 'button.ctrl-enter-submits';
 const PROMPT_BOX = 'textarea[aria-label="Enter a prompt"]';
 
@@ -34,20 +35,28 @@ async function waitFor(page, js, seconds, what) {
 
 // mat-select 只认真实点击：先点开下拉，再给目标选项打标记后点它
 async function chooseOption(page, label, value) {
-    const current = unwrap(await page.evaluate(`(() => document.querySelector('mat-select[aria-label="${label}"]')?.innerText.trim() || '')()`));
-    if (current === value) return;
-    await page.click(`mat-select[aria-label="${label}"]`);
-    await waitFor(page, `(() => document.querySelectorAll('mat-option').length > 0)()`, 10, `${label} options`);
-    const marked = truthy(await page.evaluate(`(() => {
-        document.querySelectorAll('[data-oc-opt]').forEach((x) => x.removeAttribute('data-oc-opt'));
-        const o = [...document.querySelectorAll('mat-option')].find((x) => x.innerText.trim() === ${JSON.stringify(value)});
-        if (!o) return false;
-        o.setAttribute('data-oc-opt', '1');
-        return true;
-    })()`));
-    if (!marked) throw new ArgumentError(`AI Studio has no ${label} option "${value}"`);
-    await page.click('mat-option[data-oc-opt="1"]');
-    await page.wait(1);
+    const READ = `(() => document.querySelector('mat-select[aria-label="${label}"]')?.innerText.trim() || '')()`;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (unwrap(await page.evaluate(READ)) === value) return;
+        await page.click(`mat-select[aria-label="${label}"]`);
+        await waitFor(page, `(() => document.querySelectorAll('mat-option').length > 0)()`, 10, `${label} options`);
+        const marked = truthy(await page.evaluate(`(() => {
+            document.querySelectorAll('[data-oc-opt]').forEach((x) => x.removeAttribute('data-oc-opt'));
+            const o = [...document.querySelectorAll('mat-option')].find((x) => x.innerText.trim() === ${JSON.stringify(value)});
+            if (!o) return false;
+            o.setAttribute('data-oc-opt', '1');
+            return true;
+        })()`));
+        if (!marked) {
+            const opts = unwrap(await page.evaluate(`(() => [...document.querySelectorAll('mat-option')].map((x) => x.innerText.trim()).join(', '))()`));
+            throw new ArgumentError(`AI Studio has no ${label} option "${value}" (available: ${opts})`);
+        }
+        await page.click('mat-option[data-oc-opt="1"]');
+        await page.wait(1);
+    }
+    // 点了选项但下拉框没变：核对失败就报错，别用错的设置画
+    const actual = unwrap(await page.evaluate(READ));
+    if (actual !== value) throw new CommandExecutionError(`AI Studio ${label} stayed "${actual}" instead of "${value}"`);
 }
 
 async function setPrompt(page, text) {
@@ -77,7 +86,7 @@ export const drawCommand = cli({
     site: 'aistudio-draw',
     name: 'draw',
     access: 'write',
-    description: 'Generate or edit (with reference images) an image with Nano Banana Pro in Google AI Studio and save the full-resolution result',
+    description: 'Generate or edit (with reference images) an image with Nano Banana 3 (or another image model) in Google AI Studio and save the full-resolution result',
     domain: 'aistudio.google.com',
     strategy: Strategy.COOKIE,
     browser: true,
@@ -88,7 +97,9 @@ export const drawCommand = cli({
         { name: 'prompt', positional: true, required: true, help: 'Image prompt' },
         { name: 'out', required: true, help: 'Output file path (absolute)' },
         { name: 'rt', default: 'Auto', help: `Aspect ratio: ${RATIOS.join(', ')}` },
-        { name: 'res', default: '1K', help: 'Resolution: 1K, 2K, 4K' },
+        { name: 'res', default: '1K', help: 'Resolution: 1K, 2K, 4K (Nano Banana 3 also: Auto, 8K)' },
+        { name: 'thinking', default: '', help: 'Thinking level (Nano Banana 3 only): Minimal, Medium, High; empty keeps the page default' },
+        { name: 'model', default: DEFAULT_MODEL, help: 'AI Studio model id: gemini-nano-banana-3 (default) or gemini-3-pro-image' },
         { name: 'ref', default: '', help: 'Comma-separated absolute paths of reference images' },
         { name: 'timeout', type: 'int', required: false, default: 300, help: 'Max seconds to wait for the image' },
     ],
@@ -98,7 +109,10 @@ export const drawCommand = cli({
         const ratio = String(kwargs.rt || 'Auto').trim();
         const res = String(kwargs.res || '1K').trim().toUpperCase();
         if (!RATIOS.includes(ratio)) throw new ArgumentError(`--rt must be one of ${RATIOS.join(', ')}`);
-        if (!(res in RESOLUTIONS)) throw new ArgumentError('--res must be 1K, 2K or 4K');
+        if (!(res in RESOLUTIONS)) throw new ArgumentError('--res must be Auto, 1K, 2K, 4K or 8K');
+        const thinking = String(kwargs.thinking || '').trim();
+        const thinkingLabel = THINKING.find((t) => t.toLowerCase() === thinking.toLowerCase()) || '';
+        if (thinking && !thinkingLabel) throw new ArgumentError(`--thinking must be one of ${THINKING.join(', ')}`);
         const refs = String(kwargs.ref || '').split(',').map((s) => s.trim()).filter(Boolean).map((p) => path.resolve(p));
         for (const f of refs) {
             if (!fs.existsSync(f)) throw new ArgumentError(`Reference image not found: ${f}`);
@@ -107,6 +121,8 @@ export const drawCommand = cli({
         if (refs.length) prompt = `以附带的参考图为基础编辑生成新图片。${prompt}`;
 
         await activateOwnTab(page);
+        const MODEL = String(kwargs.model || DEFAULT_MODEL).trim();
+        if (!/^[a-z0-9.-]+$/.test(MODEL)) throw new ArgumentError('--model must look like gemini-nano-banana-3');
         await page.goto(`https://aistudio.google.com/prompts/new_chat?model=${MODEL}`, { waitUntil: 'load', settleMs: 3000 });
         await activateOwnTab(page);
         await waitFor(page, `(() => !!document.querySelector('${PROMPT_BOX}') && !!document.querySelector('mat-select[aria-label="Resolution"]'))()`, 30, 'prompt box');
@@ -121,7 +137,11 @@ export const drawCommand = cli({
         }
 
         await chooseOption(page, 'Aspect ratio', ratio);
-        await chooseOption(page, 'Resolution', res);
+        await chooseOption(page, 'Resolution', res === 'AUTO' ? 'Auto' : res);
+        if (thinkingLabel) {
+            if (!truthy(await page.evaluate(`(() => !!document.querySelector('mat-select[aria-label="Thinking Level"]'))()`))) throw new ArgumentError(`--thinking is not supported by ${MODEL}`);
+            await chooseOption(page, 'Thinking Level', thinkingLabel);
+        }
 
         if (refs.length) {
             const COUNT_JS = `(() => document.querySelectorAll('img, ms-image-chunk, ms-file-chunk').length)()`;
@@ -164,7 +184,8 @@ export const drawCommand = cli({
             const top = fresh.reduce((a, b) => (Math.max(b.w, b.h) > Math.max(a.w, a.h) ? b : a));
             stable = best && best.src === top.src ? stable + 1 : 1;
             best = top;
-            if (Math.max(top.w, top.h) >= minWidth && stable >= 2) break;
+            if (minWidth > 0 && Math.max(top.w, top.h) >= minWidth && stable >= 2) break;
+            if (minWidth === 0 && stable >= 5) break; // Auto 不知道最终尺寸，等预览被原图替换后稳定一段时间再收
             if (stable >= 8) break; // 比例导致尺寸达不到阈值时，稳定足够久也收
         }
         const link = String(unwrap(await page.evaluate('location.href')) || '');

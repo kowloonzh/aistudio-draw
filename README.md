@@ -1,6 +1,6 @@
 # aistudio-draw
 
-一个 Claude Code Skill：用 [OpenCLI](https://github.com/jackwener/opencli) 驱动本机 Chrome 里**已登录**的 [Google AI Studio](https://aistudio.google.com)，用 Nano Banana Pro（`gemini-3-pro-image`）文生图或带参考图改图，把生成的图片保存到本地。
+一个 Claude Code Skill：用 [OpenCLI](https://github.com/jackwener/opencli) 驱动本机 Chrome 里**已登录**的 [Google AI Studio](https://aistudio.google.com)，默认用 **Nano Banana 3**（`gemini-nano-banana-3`）文生图或带参考图改图（也可切换到 Nano Banana Pro `gemini-3-pro-image`），把生成的图片保存到本地。
 
 不使用 API key，走 Google AI Pro / Ultra 订阅里 AI Studio 的额度，不按张计费。
 
@@ -62,15 +62,17 @@ opencli aistudio-draw draw --help
 ## 4. 调用约定
 
 ```bash
-~/.claude/skills/aistudio-draw/draw.sh -p <提示词> [-o <输出文件>] [-a <画幅>] [-r <分辨率>] [-i <参考图>]...
+~/.claude/skills/aistudio-draw/draw.sh -p <提示词> [-o <输出文件>] [-a <画幅>] [-r <分辨率>] [-m <模型>] [-t <思考等级>] [-i <参考图>]...
 ```
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
 | `-p` | 是 | 提示词。写清主体、构图、风格、色调；不需要文字时加「无文字、无水印」。 |
 | `-o` | 否 | 输出文件。默认 `./aistudio-draw-<时间戳>.png`。按后缀转格式：`.png`→PNG，`.jpg/.jpeg`→JPEG，其他原样保存。父目录不存在会自动创建；同名文件会被覆盖。建议传绝对路径。 |
-| `-a` | 否 | 画幅（页面上的真实参数）：`Auto` `1:1` `9:16` `16:9` `3:4` `4:3` `3:2` `2:3` `5:4` `4:5` `21:9`。默认 `Auto`。 |
-| `-r` | 否 | 分辨率：`1K`（默认，推荐）、`2K`、`4K`。2K/4K 多数情况拿不到原图，会退回保存 1K 预览并在 stderr 提示。 |
+| `-a` | 否 | 画幅（页面上的真实参数）：`Auto` `1:1` `9:16` `16:9` `3:4` `4:3` `3:2` `2:3` `5:4` `4:5` `21:9`；Nano Banana 3 另有 `4:1` `1:4` `8:1` `1:8`。默认 `Auto`。 |
+| `-r` | 否 | 分辨率，默认 `1K`。Nano Banana 3：`Auto` `1K` `2K` `4K` `8K`（16:9 时 1K≈1344×756，2K≈2720×1530，2K 实测可用）。Nano Banana Pro：`1K` `2K` `4K`，2K/4K 多数拿不到原图。拿不到原图时退回保存 1K 预览并在 stderr 提示；下拉框没切过去会直接报错。 |
+| `-m` | 否 | 模型：`gemini-nano-banana-3`（默认，Nano Banana 3）或 `gemini-3-pro-image`（Nano Banana Pro）。 |
+| `-t` | 否 | 思考等级（仅 Nano Banana 3）：`Minimal` `Medium` `High`，不传则用页面默认 `Medium`。 |
 | `-i` | 否 | 参考图路径，可重复传多次。传了就是「改图」，脚本会自动在提示词前加「以附带的参考图为基础编辑生成新图片」。 |
 
 调用时把 Bash 超时设到 10 分钟以上（单张一般 20–45 秒，被拒时会自动重试一次）。
@@ -101,19 +103,20 @@ D=~/Pictures/aistudio-draw
 | 参数错误（缺 `-p` 等） | 2 | — | 用法说明 |
 | 生成失败 | 1 | — | `未生成图片（opencli 退出码 N）` + opencli 的 JSON 错误 |
 
-agent 应以 `SAVED:` 行作为成功依据，然后打开图片检查内容是否符合要求，再交给用户（例如用浏览器打开）。图片尺寸参考：1K、16:9 为 1376×768。
+agent 应以 `SAVED:` 行作为成功依据，然后打开图片检查内容是否符合要求，再交给用户（例如用浏览器打开）。图片尺寸参考（16:9）：Nano Banana 3 的 1K 约 1344×756、2K 约 2720×1530；Nano Banana Pro 的 1K 约 1376×768。
 
 ## 7. 出错怎么处理
 
 | stderr 里的关键信息 | 原因 | agent 应该怎么做 |
 | --- | --- | --- |
-| `permission denied. Please try again.` | AI Studio 偶发拒绝（不是提示词问题，也不一定是额度） | 脚本已自动等 10 秒重试一次。仍失败就告诉用户，过几分钟再试，不要连续反复重试。 |
+| `permission denied. Please try again.` / `Failed to create interaction stream: permission denied` | AI Studio 偶发拒绝（不是提示词问题，也不一定是额度） | 脚本已自动等 10 秒重试一次。仍失败就告诉用户，过几分钟再试，不要连续反复重试。 |
 | `Native input requires a visible browser page` | Chrome 窗口被最小化或不可见 | 请用户恢复 Chrome 窗口后重试一次。 |
+| `Multiple Browser Bridge profiles are connected` | 有多个 Chrome 用户同时连着 opencli | 用 `opencli profile list` 找到登录了 AI Studio 的那个，设 `OPENCLI_PROFILE=<contextId>` 后重试，或请用户执行 `opencli profile use <contextId>` 设为默认。 |
 | `extensionConnected": false` / `Browser Bridge extension not connected` | Chrome 没开或扩展没启用 | 请用户打开 Chrome、启用 OpenCLI 扩展，再跑 `opencli doctor`。 |
 | `setFileInput` / `Not allowed`，或改图结果和参考图无关 | 参考图没传上：没开「允许访问文件网址」 | 请用户在 `chrome://extensions` → OpenCLI 里打开该选项后重试。 |
 | `unknown command 'aistudio-draw'` / `Failed to load module` | 插件没装或装坏了 | `opencli plugin install "file://$HOME/.claude/skills/aistudio-draw/opencli"` |
 | `prompt box did not appear` / 页面是登录页 | 没登录 AI Studio | 请用户在 Chrome 里登录 aistudio.google.com。 |
-| `AI Studio did not select gemini-3-pro-image` | 模型不可用或页面改版 | 告诉用户，附上报错里的链接；可能需要更新 `opencli/draw.js` 的选择器。 |
+| `AI Studio did not select <模型>` | 模型名写错、该模型已下线，或页面改版 | 告诉用户，附上报错里的链接；可能需要更新 `opencli/draw.js` 的选择器。 |
 | `timed out` | 生成太慢或页面卡住 | 打开报错里的链接查看页面状态，告诉用户。 |
 
 ## 8. 使用规则

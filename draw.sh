@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# 用 opencli 驱动已登录的 Google AI Studio 的 Nano Banana Pro 画图（不选 API key，走 Google AI 订阅额度），输出到指定文件。
+# 用 opencli 驱动已登录的 Google AI Studio 画图（默认 Nano Banana 3；不选 API key，走 Google AI 订阅额度），输出到指定文件。
 # 依赖：opencli + Chrome 里已登录 aistudio.google.com + OpenCLI 扩展（需开「允许访问文件网址」）+ 本 skill 的 opencli 插件（opencli/ 目录，opencli plugin install 安装）
 set -euo pipefail
 
-usage() { echo "用法: draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K] [-i 参考图 ...]" >&2; exit 2; }
+usage() { echo "用法: draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K|8K|Auto] [-m 模型] [-t Minimal|Medium|High] [-i 参考图 ...]" >&2; exit 2; }
 
-prompt="" out="" aspect="" res="1K" images=()
-while getopts "p:o:a:r:i:h" opt; do
+prompt="" out="" aspect="" res="1K" model="" thinking="" images=()
+while getopts "p:o:a:r:m:t:i:h" opt; do
   case $opt in
     p) prompt=$OPTARG ;;
     o) out=$OPTARG ;;
     a) aspect=$OPTARG ;;
     r) res=$OPTARG ;;
+    m) model=$OPTARG ;;
+    t) thinking=$OPTARG ;;
     i) images+=("$OPTARG") ;;
     *) usage ;;
   esac
@@ -34,6 +36,8 @@ args=(aistudio-draw draw "$prompt" --out "$out.tmp" --res "$res" --timeout 300
       -f json)
 [[ -n $aspect ]] && args+=(--rt "$aspect")
 [[ -n $refs ]] && args+=(--ref "$refs")
+[[ -n $model ]] && args+=(--model "$model")
+[[ -n $thinking ]] && args+=(--thinking "$thinking")
 
 # 真实点击要求窗口可见，画图时 Chrome 会切到前台
 args+=(--window foreground --site-session ephemeral)
