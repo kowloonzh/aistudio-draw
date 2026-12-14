@@ -1,12 +1,54 @@
 #!/usr/bin/env bash
-# 用 opencli 驱动已登录的 Google AI Studio 画图（默认 Nano Banana 3；不选 API key，走 Google AI 订阅额度），输出到指定文件。
-# 依赖：opencli + Chrome 里已登录 aistudio.google.com + OpenCLI 扩展（需开「允许访问文件网址」）+ 本 skill 的 opencli 插件（opencli/ 目录，opencli plugin install 安装）
+# 用 Playwright 驱动独立持久化 Chrome Profile 访问已登录的 Google AI Studio 画图
+# 默认 Nano Banana 3（不选 API key，走 Google AI 订阅额度），跨平台（Linux / macOS / Windows），不依赖 opencli。
+#
+# 子命令：
+#   draw.sh login [--profile DIR] [--bare]       首次打开 Chrome 登录 Google AI Studio 并保存持久化 profile
+#   draw.sh doctor [--check-session]             检查本机 Playwright、Chrome、profile 与图片转换环境
+#   draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K|8K|Auto] [-m 模型] [-t Minimal|Medium|High] [-i 参考图 ...] [-P profile目录] [-W background|minimized|foreground]
 set -euo pipefail
 
-usage() { echo "用法: draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K|8K|Auto] [-m 模型] [-t Minimal|Medium|High] [-i 参考图 ...]" >&2; exit 2; }
+# 穿透软链定位脚本所在目录（兼容 Linux / macOS）
+resolve_script_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
 
-prompt="" out="" aspect="" res="2K" model="" thinking="" images=()
-while getopts "p:o:a:r:m:t:i:h" opt; do
+SCRIPT_DIR="$(resolve_script_dir)"
+PYTHON_BIN="${AISTUDIO_DRAW_PYTHON:-python3}"
+
+command -v "$PYTHON_BIN" >/dev/null 2>&1 || {
+  echo "未找到 ${PYTHON_BIN}，请先安装 Python 3.10+ 与 playwright" >&2
+  exit 1
+}
+
+# 支持子命令：login / doctor
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+    login|doctor)
+      exec "$PYTHON_BIN" "$SCRIPT_DIR/scripts/draw.py" "$@"
+      ;;
+  esac
+fi
+
+usage() {
+  cat >&2 <<'EOF'
+用法:
+  draw.sh login [--profile DIR] [--bare]
+  draw.sh doctor [--profile DIR] [--check-session]
+  draw.sh -p <提示词> [-o 输出.png] [-a 16:9] [-r 1K|2K|4K|8K|Auto] [-m 模型] [-t Minimal|Medium|High] [-i 参考图 ...] [-P profile目录] [-W background|minimized|foreground]
+EOF
+  exit 2
+}
+
+prompt="" out="" aspect="" res="2K" model="" thinking="" profile="" window_mode="" images=()
+while getopts "p:o:a:r:m:t:i:P:W:h" opt; do
   case $opt in
     p) prompt=$OPTARG ;;
     o) out=$OPTARG ;;
@@ -15,11 +57,12 @@ while getopts "p:o:a:r:m:t:i:h" opt; do
     m) model=$OPTARG ;;
     t) thinking=$OPTARG ;;
     i) images+=("$OPTARG") ;;
+    P) profile=$OPTARG ;;
+    W) window_mode=$OPTARG ;;
     *) usage ;;
   esac
 done
 [[ -z $prompt ]] && usage
-command -v opencli >/dev/null || { echo "未找到 opencli 命令" >&2; exit 1; }
 
 out=${out:-"$PWD/aistudio-draw-$(date +%Y%m%d-%H%M%S).png"}
 mkdir -p "$(dirname "$out")"
@@ -32,42 +75,30 @@ for f in ${images[@]+"${images[@]}"}; do
   refs+="${refs:+,}$abs"
 done
 
-args=(aistudio-draw draw "$prompt" --out "$out.tmp" --res "$res" --timeout 300
-      -f json)
+args=(draw "$prompt" --out "$out" --res "$res" --timeout 300)
 [[ -n $aspect ]] && args+=(--rt "$aspect")
 [[ -n $refs ]] && args+=(--ref "$refs")
 [[ -n $model ]] && args+=(--model "$model")
 [[ -n $thinking ]] && args+=(--thinking "$thinking")
+[[ -n $profile ]] && args+=(--profile "$profile")
+[[ -n $window_mode ]] && args+=(--window-mode "$window_mode")
 
-# 真实点击要求窗口可见，画图时 Chrome 会切到前台
-args+=(--window foreground --site-session ephemeral)
-# 画完关掉自己开的标签页，不在自动化窗口里留 about:blank 占位页
-export OPENCLI_CLOSE_OWNED_TAB=1
+json_out=$(mktemp)
+trap 'rm -f "$json_out"' EXIT
 
-log=$(mktemp)
-trap 'rm -f "$log" "$out.tmp"' EXIT
 status=0
-opencli "${args[@]}" >"$log" 2>&1 </dev/null || status=$?
-# AI Studio 偶尔无故报 permission denied，等 10 秒自动重试一次
-if [[ ! -s $out.tmp ]] && grep -qi "permission denied" "$log"; then
-  echo "AI Studio 拒绝了这次请求，10 秒后重试一次…" >&2
-  sleep 10
-  status=0
-  opencli "${args[@]}" >"$log" 2>&1 </dev/null || status=$?
+"$PYTHON_BIN" "$SCRIPT_DIR/scripts/draw.py" "${args[@]}" >"$json_out" || status=$?
+
+if [[ $status -ne 0 ]] || [[ ! -s $out ]]; then
+  if [[ -s $json_out ]]; then
+    tail -c 800 "$json_out" >&2
+  fi
+  exit "${status:-1}"
 fi
 
-if [[ ! -s $out.tmp ]]; then
-  echo "未生成图片（opencli 退出码 ${status}）" >&2
-  tail -c 800 "$log" >&2
-  exit 1
+if grep -q "saved-preview" "$json_out"; then
+  preview_note="$(grep -o 'saved-preview[^"]*' "$json_out" | head -1 || true)"
+  echo "注意：${res} 原图没出来，保存的是 1K 预览：${preview_note}" >&2
 fi
 
-# 按输出后缀转格式（AI Studio 导出一般是 JPG）
-case "$(echo "${out##*.}" | tr 'A-Z' 'a-z')" in
-  png)      sips -s format png  "$out.tmp" --out "$out" >/dev/null ;;
-  jpg|jpeg) sips -s format jpeg "$out.tmp" --out "$out" >/dev/null ;;
-  *)        cp "$out.tmp" "$out" ;;
-esac
-
-grep -q "saved-preview" "$log" && echo "注意：${res} 原图没出来，保存的是 1K 预览：$(grep -o 'saved-preview[^"]*' "$log" | head -1)" >&2
 echo "SAVED: $out"
